@@ -45,6 +45,20 @@ Wallet interaction is isolated in `src/wallet.ts`. It imports only the initializ
 
 This repository is a product/design prototype, not a production trading interface.
 
+## DigitalOcean deployment
+
+The site is deployed as static Vite output behind Caddy; it does not require a Node.js service on the Droplet.
+
+From a trusted workstation with SSH access to the Droplet:
+
+```bash
+DEPLOY_HOST=root@your-droplet-ip ./scripts/deploy-digitalocean.sh
+```
+
+The script verifies and builds the app, synchronizes `dist/` to `/var/www/xlm.seltra.finance`, installs the versioned Caddy site block, validates the full Caddy configuration, and reloads Caddy.
+
+DNS must contain an `A` record named `xlm` pointing to the Droplet. When Cloudflare manages the Seltra zone, use the proxied setting and keep SSL/TLS mode on **Full (strict)**.
+
 ## Dependency note
 
 Stellar Wallets Kit 2.5.0 currently installs a broad set of optional wallet and hardware-wallet dependencies. `npm audit` reports advisories inside that transitive tree. The production Vite bundle was checked and does not include the flagged Trezor, protobuf, Coinbase, Hot Wallet or Solana packages, but this PoC must still be re-audited and dependency-pinned before any production use.
