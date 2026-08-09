@@ -18,7 +18,7 @@ npm run build
 
 ssh "$DEPLOY_HOST" "install -d -o root -g root -m 755 '$DEPLOY_ROOT' /etc/caddy/sites"
 
-rsync -az --delete --chmod=D755,F644 \
+rsync -az --delete \
   "$PROJECT_ROOT/dist/" \
   "$DEPLOY_HOST:$DEPLOY_ROOT/"
 
@@ -27,6 +27,8 @@ scp \
   "$DEPLOY_HOST:$REMOTE_CADDY_TMP"
 
 ssh "$DEPLOY_HOST" "
+  chown -R root:root '$DEPLOY_ROOT'
+  chmod -R u=rwX,go=rX '$DEPLOY_ROOT'
   install -o root -g root -m 644 '$REMOTE_CADDY_TMP' /etc/caddy/sites/xlm.seltra.finance.caddy
   grep -Fqx 'import /etc/caddy/sites/*.caddy' /etc/caddy/Caddyfile || printf '\nimport /etc/caddy/sites/*.caddy\n' >> /etc/caddy/Caddyfile
   caddy fmt --overwrite /etc/caddy/Caddyfile
