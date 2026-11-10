@@ -371,3 +371,4 @@ footer .brand-mark { width: 19px; height: 19px; transform: scale(.7) rotate(-9de
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { scroll-behavior: auto !important; animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; }
 }
+.change-pill small { margin-left: 3px; opacity: .6; font-size: 8px; }

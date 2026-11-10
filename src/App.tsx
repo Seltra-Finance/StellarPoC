@@ -26,7 +26,7 @@ import {
   type DemoOrder,
   type Market,
 } from "./mock-data";
-import { fetchLiveXlmPrice, type LiveXlmPrice } from "./live-price";
+import { fetchLiveXlmPrice, fetchXlmHistory, type ChartTimeframe, type LiveXlmPrice } from "./live-price";
 import {
   connectWallet,
   disconnectWallet,
@@ -175,10 +175,76 @@ function MarketPicker({ market, onSelect }: { market: Market; onSelect: (market:
   );
 }
 
+const TIMEFRAMES: ChartTimeframe[] = ["1H", "1D", "1W", "1M"];
+
+const TIMEFRAME_AXIS: Record<ChartTimeframe, string[]> = {
+  "1H": ["-60m", "-45m", "-30m", "-15m", "Now"],
+  "1D": ["-24h", "-18h", "-12h", "-6h", "Now"],
+  "1W": ["-7d", "-5d", "-3d", "-1d", "Now"],
+  "1M": ["-30d", "-22d", "-15d", "-7d", "Now"],
+};
+
+// Swing size per range for the generated reference series, as a share of the price.
+const TIMEFRAME_SHAPE: Record<ChartTimeframe, { points: number; swing: number }> = {
+  "1H": { points: 36, swing: 0.006 },
+  "1D": { points: 27, swing: 0.03 },
+  "1W": { points: 42, swing: 0.08 },
+  "1M": { points: 45, swing: 0.16 },
+};
+
+function seededRandom(seed: string): () => number {
+  let state = 2166136261;
+  for (const char of seed) state = Math.imul(state ^ char.charCodeAt(0), 16777619);
+  return () => {
+    state = Math.imul(state ^ (state >>> 15), 2246822507);
+    state = Math.imul(state ^ (state >>> 13), 3266489909);
+    state ^= state >>> 16;
+    return (state >>> 0) / 4294967296;
+  };
+}
+
+/** Reference series for markets without a history feed: a seeded walk that ends on the current price. */
+function referenceSeries(market: Market, timeframe: ChartTimeframe): number[] {
+  if (timeframe === "1D") {
+    const last = market.chart[market.chart.length - 1];
+    return market.chart.map((point) => (point / last) * market.price);
+  }
+  const { points, swing } = TIMEFRAME_SHAPE[timeframe];
+  const random = seededRandom(`${market.id}:${timeframe}`);
+  const steps: number[] = [0];
+  for (let index = 1; index < points; index += 1) {
+    steps.push(steps[index - 1] + (random() - 0.5) * 2 * (swing / Math.sqrt(points)));
+  }
+  const end = steps[steps.length - 1];
+  return steps.map((step) => market.price * (1 + step - end));
+}
+
 function PriceChart({ market, live }: { market: Market; live: boolean }) {
-  const path = linePath(market.chart);
-  const secondary = linePath(market.chart.map((point, index) => point * (1 + Math.sin(index * 0.9) * 0.0018)), 2);
-  const tertiary = linePath(market.chart.map((point, index) => point * (1 - Math.cos(index * 0.72) * 0.0014)), -1);
+  const [timeframe, setTimeframe] = useState<ChartTimeframe>("1D");
+  const [history, setHistory] = useState<Partial<Record<ChartTimeframe, number[]>>>({});
+
+  useEffect(() => {
+    if (!live || history[timeframe]) return;
+    const controller = new AbortController();
+    void fetchXlmHistory(timeframe, controller.signal)
+      .then((points) => setHistory((current) => ({ ...current, [timeframe]: points })))
+      .catch(() => undefined);
+    return () => controller.abort();
+  }, [history, live, timeframe]);
+
+  const liveSeries = live ? history[timeframe] : undefined;
+  const series = useMemo(() => {
+    if (!liveSeries) return referenceSeries(market, timeframe);
+    // Pin the newest point to the live quote so the line ends where the header price is.
+    return [...liveSeries.slice(0, -1), market.price];
+  }, [liveSeries, market, timeframe]);
+  const change = timeframe === "1D" && !liveSeries
+    ? market.change
+    : ((series[series.length - 1] - series[0]) / series[0]) * 100;
+
+  const path = linePath(series);
+  const secondary = linePath(series.map((point, index) => point * (1 + Math.sin(index * 0.9) * 0.0018)), 2);
+  const tertiary = linePath(series.map((point, index) => point * (1 - Math.cos(index * 0.72) * 0.0014)), -1);
 
   return (
     <section className="panel chart-panel">
@@ -188,16 +254,23 @@ function PriceChart({ market, live }: { market: Market; live: boolean }) {
           <div className="chart-price-row">
             <strong>{formatPrice(market.price)}</strong>
             <span>{market.quote}</span>
-            <span className={market.change >= 0 ? "change-pill positive-bg" : "change-pill negative-bg"}>
-              {market.change >= 0 ? "+" : ""}{market.change.toFixed(2)}%
+            <span className={change >= 0 ? "change-pill positive-bg" : "change-pill negative-bg"}>
+              {change >= 0 ? "+" : ""}{change.toFixed(2)}% <small>{timeframe}</small>
             </span>
           </div>
         </div>
         <div className="timeframes" aria-label="Chart timeframe">
-          <button type="button">1H</button>
-          <button type="button" className="active">1D</button>
-          <button type="button">1W</button>
-          <button type="button">1M</button>
+          {TIMEFRAMES.map((item) => (
+            <button
+              type="button"
+              key={item}
+              className={item === timeframe ? "active" : ""}
+              aria-pressed={item === timeframe}
+              onClick={() => setTimeframe(item)}
+            >
+              {item}
+            </button>
+          ))}
         </div>
       </div>
 
@@ -220,16 +293,16 @@ function PriceChart({ market, live }: { market: Market; live: boolean }) {
             </filter>
           </defs>
           {[58, 112, 166, 220].map((y) => <line key={y} x1="18" x2="742" y1={y} y2={y} className="chart-grid" />)}
-          <path d={areaPath(market.chart)} fill="url(#chart-fill)" />
+          <path d={areaPath(series)} fill="url(#chart-fill)" />
           <path d={secondary} className="chart-line chart-secondary" />
           <path d={tertiary} className="chart-line chart-tertiary" />
           <path d={path} className="chart-line chart-primary" filter="url(#line-glow)" />
           <circle cx="742" cy={path.split(" ").at(-1)?.split(",")[1]} r="4.5" className="chart-end" />
         </svg>
         <div className="chart-axis">
-          <span>00:00</span><span>06:00</span><span>12:00</span><span>18:00</span><span>Now</span>
+          {TIMEFRAME_AXIS[timeframe].map((label) => <span key={label}>{label}</span>)}
         </div>
-        <div className={`price-source ${live ? "live" : ""}`}><Radio size={12} />{live ? "Live XLM reference" : "Reference snapshot"}</div>
+        <div className={`price-source ${live ? "live" : ""}`}><Radio size={12} />{liveSeries ? "Live XLM history" : live ? "Live XLM reference" : "Reference snapshot"}</div>
       </div>
     </section>
   );
