@@ -97,7 +97,9 @@ jobs:
           echo "Deployed ${GITHUB_SHA} (HTTP \$code)"
           EOF
           )
-          PARAMS=$(jq -n --arg s "$SCRIPT" '{commands: [$s]}')
+          # SSM runs commands with /bin/sh; ship the script base64-encoded and run it with bash.
+          B64=$(printf '%s\n' "$SCRIPT" | base64 | tr -d '\n')
+          PARAMS=$(jq -n --arg c "echo $B64 | base64 -d | bash" '{commands: [$c]}')
           CMD_ID=$(aws ssm send-command \
             --instance-ids "${{ vars.SELTRA_INSTANCE_ID }}" \
             --document-name AWS-RunShellScript \
