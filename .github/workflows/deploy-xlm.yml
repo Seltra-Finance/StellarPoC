@@ -1,26 +1,32 @@
-# Deploys xlm.seltra.finance on every push to main (or by hand via "Run workflow").
+# Deploys xlm.seltra.finance by button:
+#   Actions -> "Deploy xlm.seltra.finance" -> "Run workflow" -> "Run workflow".
+# The "Version" field defaults to main (= current state). To go back to an older
+# version, enter a deploy tag (deploy-YYYY-MM-DD-HHMM, see the Tags list), any other
+# tag, a branch or a commit SHA.
 #
 # How it works:
-#   1. Build the static Vite site on the GitHub runner.
-#   2. Sign in to AWS via OIDC (no stored keys; the role trusts only this repo + main).
+#   1. Build the static Vite site on the GitHub runner from the chosen version.
+#   2. Sign in to AWS via OIDC (no stored keys; the role trusts only this repo's
+#      "production" environment).
 #   3. Upload dist as a tarball to S3, create a 10-minute presigned URL.
 #   4. Run the install step on the EC2 server via AWS SSM (port 22 stays closed).
 #      The server keeps the previous version and rolls back if the health check fails.
+#   5. Tag the deployed commit as deploy-YYYY-MM-DD-HHMM (UTC) so it can be redeployed later.
 #
-# Repository variables (Settings -> Secrets and variables -> Actions -> Variables):
-#   AWS_ROLE_ARN        IAM role for GitHub OIDC
-#   SELTRA_INSTANCE_ID  EC2 instance id of the Seltra server
-#   DEPLOY_BUCKET       S3 bucket for build tarballs
-#
-# Who may deploy: everyone who can push/merge to main. The "production" environment
-# can additionally require an approval (Settings -> Environments -> production).
+# The AWS ids below are not secrets. Repository variables with the same names
+# override them if someone with admin access sets them.
 
 name: Deploy xlm.seltra.finance
+run-name: Deploy ${{ inputs.version || 'main' }} (by ${{ github.actor }})
 
 on:
-  push:
-    branches: [main]
   workflow_dispatch:
+    inputs:
+      version:
+        description: "Version: main = current state, or a tag (e.g. deploy-2026-11-25-1530) / commit SHA"
+        required: true
+        default: main
+        type: string
 
 concurrency:
   group: deploy-xlm
@@ -28,10 +34,13 @@ concurrency:
 
 permissions:
   id-token: write
-  contents: read
+  contents: write # only for the deploy tag
 
 env:
   AWS_REGION: eu-central-1
+  AWS_ROLE_ARN: ${{ vars.AWS_ROLE_ARN || 'arn:aws:iam::715858824062:role/github-seltra-xlm-deploy' }}
+  SELTRA_INSTANCE_ID: ${{ vars.SELTRA_INSTANCE_ID || 'i-0b602c9869f903560' }}
+  DEPLOY_BUCKET: ${{ vars.DEPLOY_BUCKET || 'seltra-deploy-artifacts-715858824062' }}
   WEBROOT: /var/www/xlm.seltra.finance
 
 jobs:
@@ -43,6 +52,17 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.version }}
+
+      - name: Resolve version
+        id: ver
+        run: |
+          SHA=$(git rev-parse HEAD)
+          echo "sha=$SHA" >> "$GITHUB_OUTPUT"
+          echo "Deploying \`${{ inputs.version }}\` = \`${SHA::7}\` ($(git log -1 --format='%s'))"
+          echo "### Deploying \`${{ inputs.version }}\` = \`${SHA::7}\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "$(git log -1 --format='%s (%an, %ad)' --date=short)" >> "$GITHUB_STEP_SUMMARY"
 
       - uses: actions/setup-node@v4
         with:
@@ -57,20 +77,23 @@ jobs:
 
       - uses: aws-actions/configure-aws-credentials@v4
         with:
-          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          role-to-assume: ${{ env.AWS_ROLE_ARN }}
           aws-region: ${{ env.AWS_REGION }}
 
       - name: Upload build
         id: upload
+        env:
+          SHA: ${{ steps.ver.outputs.sha }}
         run: |
-          KEY="xlm/${GITHUB_SHA}.tgz"
+          KEY="xlm/${SHA}-${GITHUB_RUN_ID}.tgz"
           tar -czf build.tgz -C dist .
-          aws s3 cp build.tgz "s3://${{ vars.DEPLOY_BUCKET }}/${KEY}" --only-show-errors
-          echo "url=$(aws s3 presign "s3://${{ vars.DEPLOY_BUCKET }}/${KEY}" --expires-in 600)" >> "$GITHUB_OUTPUT"
+          aws s3 cp build.tgz "s3://${DEPLOY_BUCKET}/${KEY}" --only-show-errors
+          echo "url=$(aws s3 presign "s3://${DEPLOY_BUCKET}/${KEY}" --expires-in 600)" >> "$GITHUB_OUTPUT"
 
       - name: Install on server (SSM)
         env:
           BUILD_URL: ${{ steps.upload.outputs.url }}
+          SHA: ${{ steps.ver.outputs.sha }}
         run: |
           # Runs as root on the server. Old version goes to $WEBROOT.prev for rollback.
           SCRIPT=$(cat <<EOF
@@ -87,30 +110,30 @@ jobs:
           rsync -a --delete "\$TMP/new/" "\$W/"
           chown -R root:root "\$W"
           chmod -R u=rwX,go=rX "\$W"
-          echo "${GITHUB_SHA}" > "\$W/.deployed-sha"
+          echo "${SHA}" > "\$W/.deployed-sha"
           code=\$(curl -sk -o /dev/null -w '%{http_code}' --resolve xlm.seltra.finance:443:127.0.0.1 https://xlm.seltra.finance/ || true)
           if [ "\$code" != "200" ]; then
             echo "Health check failed (HTTP \$code), rolling back"
             rsync -a --delete "\$W.prev/" "\$W/"
             exit 1
           fi
-          echo "Deployed ${GITHUB_SHA} (HTTP \$code)"
+          echo "Deployed ${SHA} (HTTP \$code)"
           EOF
           )
           # SSM runs commands with /bin/sh; ship the script base64-encoded and run it with bash.
           B64=$(printf '%s\n' "$SCRIPT" | base64 | tr -d '\n')
           PARAMS=$(jq -n --arg c "echo $B64 | base64 -d | bash" '{commands: [$c]}')
           CMD_ID=$(aws ssm send-command \
-            --instance-ids "${{ vars.SELTRA_INSTANCE_ID }}" \
+            --instance-ids "$SELTRA_INSTANCE_ID" \
             --document-name AWS-RunShellScript \
-            --comment "deploy-xlm ${GITHUB_SHA::7}" \
+            --comment "deploy-xlm ${SHA::7}" \
             --parameters "$PARAMS" \
             --query Command.CommandId --output text)
           echo "SSM command: $CMD_ID"
-          aws ssm wait command-executed --command-id "$CMD_ID" --instance-id "${{ vars.SELTRA_INSTANCE_ID }}" || true
-          aws ssm get-command-invocation --command-id "$CMD_ID" --instance-id "${{ vars.SELTRA_INSTANCE_ID }}" \
+          aws ssm wait command-executed --command-id "$CMD_ID" --instance-id "$SELTRA_INSTANCE_ID" || true
+          aws ssm get-command-invocation --command-id "$CMD_ID" --instance-id "$SELTRA_INSTANCE_ID" \
             --query '{status:Status,out:StandardOutputContent,err:StandardErrorContent}' --output json
-          STATUS=$(aws ssm get-command-invocation --command-id "$CMD_ID" --instance-id "${{ vars.SELTRA_INSTANCE_ID }}" --query Status --output text)
+          STATUS=$(aws ssm get-command-invocation --command-id "$CMD_ID" --instance-id "$SELTRA_INSTANCE_ID" --query Status --output text)
           test "$STATUS" = "Success"
 
       - name: Check public site
@@ -119,3 +142,17 @@ jobs:
           code=$(curl -s -o /dev/null -w '%{http_code}' https://xlm.seltra.finance/)
           echo "https://xlm.seltra.finance -> HTTP $code"
           test "$code" = "200"
+
+      - name: Tag deployed version
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ steps.ver.outputs.sha }}
+        run: |
+          TAG="deploy-$(date -u +%Y-%m-%d-%H%M)"
+          gh api "repos/${GITHUB_REPOSITORY}/git/refs" -f ref="refs/tags/${TAG}" -f sha="${SHA}" > /dev/null
+          echo "Tagged ${SHA::7} as ${TAG}"
+          {
+            echo ""
+            echo "Live: https://xlm.seltra.finance, tagged as \`${TAG}\`."
+            echo "To go back to this version later: Run workflow with Version = \`${TAG}\`."
+          } >> "$GITHUB_STEP_SUMMARY"
