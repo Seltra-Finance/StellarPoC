@@ -80,7 +80,7 @@ export function TokenIcon({ symbol, className = "" }: { symbol: string; classNam
 
 export function TokenPairIcons({ base, quote }: { base: string; quote: string }) {
   return (
-    <div className="asset-stack">
+    <div className="asset-stack" aria-hidden="true">
       <TokenIcon symbol={base} />
       <TokenIcon symbol={quote} />
     </div>

@@ -7,19 +7,20 @@ A standalone visual proof of concept for a Stellar version of Seltra.
 - Wallet discovery and address connection through Stellar Wallets Kit.
 - The wallet kit is initialized for Stellar testnet.
 - Disconnecting clears the selected wallet session through the kit.
-- XLM/USD reference price, 24-hour change and update timestamp from CoinGecko's keyless public API.
+- Market prices for XLM/USDC, USDC/EURC and AQUA/XLM from the public Stellar DEX (mainnet Horizon `trade_aggregations`, keyless and read-only), in each pair's own quote asset: last price, 24-hour change, high, low and volume, refreshed every minute.
+- Price charts for those markets (1H, 1D, 1W, 1M) from the same feed, with a hover tooltip showing each bucket's time, closing price and traded volume.
 
 ## What is intentionally mocked
 
 - Balances and portfolio values
-- Non-XLM market references, charts and venue comparisons
+- Venue comparisons (the Soroswap and Aqua AMM lines), and reference prices and charts used only when the Stellar DEX feed cannot be reached
 - Order-book depth and recent fills
 - Local limit and grid order placement
 - Order status and cancellation
 - Local take-profit and stop-loss attachments
 - Immediate highlighted order-book placement for active browser-session orders
 
-The project does not construct XDR, request transaction signatures, submit transactions, call a trading API, or query a Stellar RPC/Horizon endpoint. The order preview is browser-only React state and disappears after a page reload.
+The project does not construct XDR, request transaction signatures, submit transactions, or call a trading API. Its only network reads are public market data from mainnet Horizon; the wallet stays on testnet. The order preview is browser-only React state and disappears after a page reload.
 
 ## Run locally
 
